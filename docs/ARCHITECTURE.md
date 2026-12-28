@@ -36,6 +36,24 @@
 
 ## Simulator model
 
-SEIR compartments (S, E, I, R) integrated with daily Euler steps.
-`beta_eff = beta · contact · distancing · (1 − isolation)`; vaccination moves a
-fraction of the population to R at t=0. Outputs are hypothetical model results.
+Metapopulation engine (`features/simulator/engine/`): each region runs a
+compartment model — SEIR for directly-transmitted diseases, a simplified
+Ross–Macdonald-style vector–host model (human SEIR + infectious mosquitoes)
+for vector-borne diseases — coupled through a documented mobility-mixing
+term. Regions exchange infectious prevalence proportional to `mixing`
+coefficients; mosquitoes do not move between regions (humans carry the
+infection, approximated by an import term).
+
+**Time model**: hourly sub-steps (24/day, dt = 1/24) aggregated into daily
+snapshots. Events and legacy interventions are day-granular (constant
+across the day's hours); `PreventionPolicy` objects are evaluated per hour
+so overnight windows and weekday schedules are honoured exactly.
+
+**Policies** (`engine/policies.ts`): targeted measures (stores, schools,
+transport, vectors, eligible population, general, healthcare, custom) with
+days-of-week + hour-window schedules, compliance and priority. Overlap rule:
+prevented fractions add linearly per channel and floor at 0.02 — a documented
+approximation, not a behavioural model. Vaccination policies move a daily
+capacity up to a coverage target.
+
+Outputs are hypothetical model results — never predictions.

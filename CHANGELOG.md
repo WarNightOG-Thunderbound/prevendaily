@@ -4,6 +4,44 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions are date-based during the hackathon.
 
+## [Unreleased] — Product redesign: policies, planner, hourly engine
+
+### Added
+- **Prevention policy engine** (`engine/policies.ts`): targeted,
+  recurring, scheduled policies — commercial stores, schools, public
+  transport, mosquito vectors, eligible population (vaccination),
+  general population, healthcare, custom. Supports days-of-week
+  schedules, overnight hour windows (e.g. 21:00–06:00), start/end days,
+  compliance assumptions, priority and enable/disable.
+- **Hourly simulation timestep**: the engine now integrates in 24
+  sub-steps per day so intraday policies activate at the correct
+  simulated hour; daily snapshots, events and legacy interventions keep
+  their previous day-granular semantics. Deterministic output preserved.
+- **PolicyPanel UI**: full policy builder with schedule pickers,
+  overnight detection, per-target effect fields, compliance slider;
+  edit/pause/duplicate/remove.
+- **AI Response Planner** (`/planner`): natural-language scenario →
+  schema-validated plan draft → editable review (outbreak config +
+  policies via the same PolicyPanel) → engine trial-run → open in
+  simulator. Offline template planner fallback, clearly labelled.
+- Worker `/api/ai/plan` endpoint with scenario-planning prompt,
+  GET health check, bare-origin compatibility.
+- New information architecture: Overview, Response Simulator, AI
+  Planner, Disease Library, Prevention Library, Intelligence, About.
+- Overview redesign: hero, three CTAs, four labelled demonstration
+  scenarios that load directly into the simulator.
+- Scenario comparison metrics table (peak infectious, peak day, attack
+  rate, cumulative, recovered) + grounded comparison explanations.
+- Timeline shows policy start ticks; region inspector lists active
+  policies with schedules and compliance.
+- Disease Library cards now show the matching simulation model,
+  parameters and documented limitations; Prevention Library explains
+  how each measure maps to model mechanics.
+
+### Changed
+- Simulator renamed "Response simulator"; prevention policies are the
+  primary intervention mechanism (legacy interventions retained).
+
 ## [Unreleased] — Simulator redesign (Phase 2)
 
 ### Added

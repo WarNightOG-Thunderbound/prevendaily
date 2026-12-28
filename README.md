@@ -11,9 +11,22 @@ Prevendaily has two connected systems:
   population, transmission parameters, interventions) and explore projected outcomes with an
   SEIR compartment model.
 
-> ⚠️ **Status: Phase 1 foundation.** The app currently runs on clearly-labelled
-> **demonstration data**. Live ingestion, production signal detection and hosting deployment
-> are planned. See [DEVELOPMENT.md](DEVELOPMENT.md) for current status.
+> ⚠️ **Status: interactive simulator + AI planner (pre-release).** The app runs on
+> clearly-labelled **demonstration data**. Live ingestion, production signal
+> detection, Firebase Hosting and Worker deployment are pending. See
+> [DEVELOPMENT.md](DEVELOPMENT.md) for current status.
+
+## What you can do
+
+- **Response Simulator** — an outbreak command centre: pick a disease and regions,
+  schedule targeted prevention policies (school closures on Fridays, overnight store
+  curfews, transport capacity, vaccination campaigns, vector control) evaluated at
+  hourly resolution, then play the deterministic simulation on a live map with
+  timeline, charts, region inspector and scenario comparison.
+- **AI Response Planner** — describe a scenario and response in plain language;
+  the AI drafts a structured, editable configuration (never results). A secure
+  Cloudflare Worker proxy holds the provider key; an offline template fallback is
+  clearly labelled when no backend is configured.
 
 ## Quick start
 

@@ -10,9 +10,47 @@ export function PreventionPage() {
   return (
     <div>
       <PageHeader
-        title="Prevention centre"
-        description="Evidence-based, general public-health prevention guidance by disease. This is not medical advice — always consult local health authorities and clinicians."
+        title="Prevention library"
+        description="Evidence-based prevention guidance and how each measure is represented in the simulation model. Educational information — not medical advice; always consult local health authorities."
       />
+
+      <div className="mb-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        {[
+          {
+            name: 'Vaccination',
+            body: 'Builds population immunity, reducing the susceptible pool. In the model: moves S→R at a configured daily capacity up to a coverage target during active hours.',
+          },
+          {
+            name: 'Isolation & quarantine',
+            body: 'Separates infectious individuals from contacts. In the model: removes a fraction of infectious people from the mixing pool (isolationRate).',
+          },
+          {
+            name: 'Masking & distancing',
+            body: 'Reduces effective contact rate. In the model: scales the contact/transmission multiplier during scheduled hours.',
+          },
+          {
+            name: 'School & workplace policies',
+            body: 'Closures or schedule changes reduce contacts in specific settings. In the model: targeted policies on schools with day/hour schedules.',
+          },
+          {
+            name: 'Transport & gathering limits',
+            body: 'Capacity limits reduce contacts and population mixing. In the model: public-transport target with contact + mobility multipliers.',
+          },
+          {
+            name: 'Vector control',
+            body: 'Larviciding, fogging and breeding-site removal reduce mosquito populations. In the model: mosquito-vectors target scaling vector capacity.',
+          },
+        ].map((m) => (
+          <Card key={m.name} title={m.name}>
+            <p className="text-xs leading-relaxed text-ink-400">{m.body}</p>
+          </Card>
+        ))}
+      </div>
+      <p className="mb-4 text-[11px] text-ink-500">
+        Model representations are simplifications — they capture direction and approximate
+        magnitude of effects, not certified real-world efficacy. See{' '}
+        <a href="/about" className="text-accent-400 hover:underline">Methodology</a> for details.
+      </p>
 
       <div className="grid gap-4 lg:grid-cols-4">
         <Card title="Diseases" className="lg:col-span-1">
