@@ -1,4 +1,5 @@
-import type { Region, RegionDayState, SimulationEvent, SimulationRun } from '../engine/types'
+import type { PreventionPolicy, Region, RegionDayState, SimulationEvent, SimulationRun } from '../engine/types'
+import { DAY_NAMES } from '../engine/types'
 
 /**
  * Inspector panel for the selected region — every number comes from the
@@ -9,11 +10,15 @@ export function RegionInspector({
   state,
   run,
   activeEvents,
+  policies,
+  activePolicyIds,
 }: {
   region: Region
   state: RegionDayState
   run: SimulationRun
   activeEvents: SimulationEvent[]
+  policies?: PreventionPolicy[]
+  activePolicyIds?: string[]
 }) {
   const N = region.population
   const strain =
@@ -23,6 +28,13 @@ export function RegionInspector({
 
   const regionEvents = activeEvents.filter(
     (ev) => ev.regionIds.length === 0 || ev.regionIds.includes(region.id),
+  )
+
+  const regionPolicies = (policies ?? []).filter(
+    (p) =>
+      p.enabled &&
+      (activePolicyIds === undefined || activePolicyIds.includes(p.id)) &&
+      (p.regionIds.length === 0 || p.regionIds.includes(region.id)),
   )
 
   const Row = InspectorRow
@@ -79,6 +91,9 @@ export function RegionInspector({
           )}
           {state.modifiers.vaccinationCampaignActive && <Tag label="vaccination campaign" tone="good" />}
           {state.modifiers.closureActive && <Tag label="closure/distancing" tone="warn" />}
+          {state.modifiers.policyActiveFraction > 0 && (
+            <Tag label={`policies active ${Math.round(state.modifiers.policyActiveFraction * 100)}% of day`} tone="good" />
+          )}
           {state.modifiers.healthcareCapacityIndex !== null && (
             <Tag label={`health capacity idx ${state.modifiers.healthcareCapacityIndex}`} />
           )}
@@ -92,6 +107,32 @@ export function RegionInspector({
               <span className="text-ink-500">none</span>
             )}
         </div>
+      </div>
+
+      <div>
+        <h4 className="mb-1 text-xs font-semibold uppercase tracking-wide text-ink-400">
+          Active prevention policies
+        </h4>
+        {regionPolicies.length === 0 ? (
+          <p className="text-xs text-ink-500">None scheduled for this region today</p>
+        ) : (
+          <ul className="space-y-1">
+            {regionPolicies.map((p) => {
+              const s = p.schedule
+              const days = s.daysOfWeek && s.daysOfWeek.length > 0
+                ? s.daysOfWeek.map((d) => DAY_NAMES[d]).join('/')
+                : 'daily'
+              return (
+                <li key={p.id} className="rounded border border-sky-500/30 bg-sky-500/5 px-2 py-1 text-xs">
+                  <span className="font-medium text-ink-200">{p.name}</span>
+                  <span className="ml-1 text-ink-500">
+                    ({days} {s.startHour ?? 0}:00–{s.endHour ?? 24}:00 · {(p.compliance * 100).toFixed(0)}% compliance)
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
       </div>
 
       <div>

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Card } from '../components/ui/Card'
 import { EmptyState } from '../components/ui/EmptyState'
@@ -12,10 +12,14 @@ import { StatsBar } from '../features/simulator/components/StatsBar'
 import { CompartmentChart, MultiRunChart, NewInfectionsChart, RegionalChart } from '../features/simulator/components/SimulationCharts'
 import { EventPanel } from '../features/simulator/components/EventPanel'
 import { InterventionPanel } from '../features/simulator/components/InterventionPanel'
+import { PolicyPanel } from '../features/simulator/components/PolicyPanel'
+import type { ScenarioDraft } from '../features/simulator/scenarioDraft'
 import { runScenario } from '../features/simulator/engine/run'
+import { explainComparison, runMetrics } from '../features/simulator/explain'
 import { SIM_DISEASES } from '../features/simulator/engine/diseases'
 import { DEFAULT_MOBILITY, REGIONS, getRegion } from '../features/simulator/engine/regions'
 import type {
+  PreventionPolicy,
   ScenarioConfig,
   ScheduledIntervention,
   SimDiseaseParams,
@@ -28,16 +32,54 @@ const DEFAULT_DURATION = 160
 const DEFAULT_REGIONS = REGIONS.filter((r) => r.country === 'Pakistan').map((r) => r.id)
 
 export function SimulatorPage() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const incomingDraft = (location.state as { draft?: ScenarioDraft } | null)?.draft ?? null
+
+  // Apply an incoming scenario draft (AI planner / overview examples) via
+  // lazy initializers at mount, then clear router state so a refresh or
+  // back-navigation doesn't re-apply it.
+  const draft = incomingDraft
+  useEffect(() => {
+    if (draft) navigate(location.pathname, { replace: true, state: null })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  const draftIsCustom =
+    draft && !SIM_DISEASES.some((x) => x.id === draft.disease.id) ? draft.disease : null
+
   // --- Scenario configuration state ---
-  const [disease, setDisease] = useState<SimDiseaseParams>(() => ({ ...SIM_DISEASES[0]! }))
-  const [customDiseases, setCustomDiseases] = useState<SimDiseaseParams[]>([])
-  const [regionIds, setRegionIds] = useState<string[]>(DEFAULT_REGIONS)
-  const [originRegionId, setOriginRegionId] = useState('lahore')
-  const [initialInfectious, setInitialInfectious] = useState(50)
-  const [initialExposed, setInitialExposed] = useState(0)
-  const [durationDays, setDurationDays] = useState(DEFAULT_DURATION)
-  const [events, setEvents] = useState<SimulationEvent[]>([])
+  const [disease, setDisease] = useState<SimDiseaseParams>(() =>
+    draft ? { ...draft.disease } : { ...SIM_DISEASES[0]! },
+  )
+  const [customDiseases, setCustomDiseases] = useState<SimDiseaseParams[]>(() =>
+    draftIsCustom ? [draftIsCustom] : [],
+  )
+  const [regionIds, setRegionIds] = useState<string[]>(() =>
+    draft?.regionIds.length ? draft.regionIds : DEFAULT_REGIONS,
+  )
+  const [originRegionId, setOriginRegionId] = useState(() => draft?.originRegionId ?? 'lahore')
+  const [initialInfectious, setInitialInfectious] = useState(() => draft?.initialInfectious ?? 50)
+  const [initialExposed, setInitialExposed] = useState(() => draft?.initialExposed ?? 0)
+  const [durationDays, setDurationDays] = useState(() => draft?.durationDays ?? DEFAULT_DURATION)
+  const [events, setEvents] = useState<SimulationEvent[]>(() => draft?.events ?? [])
   const [interventions, setInterventions] = useState<ScheduledIntervention[]>([])
+  const [policies, setPolicies] = useState<PreventionPolicy[]>(() => draft?.policies ?? [])
+  const [draftBanner, setDraftBanner] = useState<{
+    label: string
+    source?: string | undefined
+    assumptions?: string[] | undefined
+    warnings?: string[] | undefined
+  } | null>(() =>
+    draft
+      ? {
+          label: draft.label ?? 'Scenario draft loaded',
+          source: draft.source,
+          assumptions: draft.assumptions,
+          warnings: draft.warnings,
+        }
+      : null,
+  )
 
   // --- Playback state ---
   const [currentDay, setCurrentDay] = useState(0)
@@ -57,8 +99,10 @@ export function SimulatorPage() {
       mobility: DEFAULT_MOBILITY,
       events,
       interventions,
+      policies,
+      startWeekday: 1,
     }),
-    [disease, regionIds, durationDays, originRegionId, initialInfectious, initialExposed, events, interventions],
+    [disease, regionIds, durationDays, originRegionId, initialInfectious, initialExposed, events, interventions, policies],
   )
 
   const { run, runError } = useMemo<{ run: SimulationRun | null; runError: string | null }>(() => {
@@ -74,6 +118,7 @@ export function SimulatorPage() {
     d: disease.id, beta: disease.beta, sigma: disease.sigma, gamma: disease.gamma,
     r: regionIds, o: originRegionId, i: initialInfectious, e: initialExposed,
     dur: durationDays, ev: events.map((x) => x.id), iv: interventions.map((x) => x.id),
+    pol: policies.map((x) => `${x.id}:${x.enabled}:${x.startDay}:${x.endDay ?? ''}:${x.schedule.startHour ?? 0}:${x.schedule.endHour ?? 24}:${x.schedule.daysOfWeek?.join('') ?? ''}`).join(','),
   })
   const prevKey = useRef(configKey)
   useEffect(() => {
@@ -134,8 +179,8 @@ export function SimulatorPage() {
   return (
     <div>
       <PageHeader
-        title="Outbreak simulator"
-        description="Interactive scenario simulation — deterministic SEIR/vector-host model across regions. All outputs are hypothetical model results, not predictions."
+        title="Response simulator"
+        description="Design a hypothetical outbreak response and watch the deterministic model play out. All outputs are hypothetical model results, not predictions."
         actions={
           <Link to="/about" className="text-xs text-ink-400 hover:text-accent-400">
             Model documentation →
@@ -146,6 +191,42 @@ export function SimulatorPage() {
       {runError && (
         <div className="mb-4 rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
           {runError}
+        </div>
+      )}
+
+      {draftBanner && (
+        <div className="mb-4 rounded-md border border-violet-500/40 bg-violet-500/10 px-4 py-3 text-sm">
+          <div className="flex items-center justify-between">
+            <p className="font-medium text-violet-200">
+              {draftBanner.label}
+              {draftBanner.source && (
+                <span className="ml-2 rounded bg-violet-500/20 px-1.5 py-0.5 text-[10px] uppercase text-violet-300">
+                  {draftBanner.source === 'ai' ? 'AI-generated — reviewed' : draftBanner.source}
+                </span>
+              )}
+            </p>
+            <button
+              type="button"
+              onClick={() => setDraftBanner(null)}
+              className="text-xs text-violet-300/70 hover:text-violet-200"
+            >
+              Dismiss
+            </button>
+          </div>
+          {draftBanner.assumptions && draftBanner.assumptions.length > 0 && (
+            <ul className="mt-1.5 list-inside list-disc text-xs text-violet-200/80">
+              {draftBanner.assumptions.slice(0, 4).map((a, i) => (
+                <li key={i}>{a}</li>
+              ))}
+            </ul>
+          )}
+          {draftBanner.warnings && draftBanner.warnings.length > 0 && (
+            <ul className="mt-1.5 list-inside list-disc text-xs text-amber-300/90">
+              {draftBanner.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
 
@@ -197,6 +278,21 @@ export function SimulatorPage() {
                 />
               </Card>
 
+              <Card title="Prevention policies" subtitle="Scheduled, targeted measures — evaluated hourly by the engine">
+                <PolicyPanel
+                  policies={policies}
+                  durationDays={durationDays}
+                  availableRegionIds={regionIds}
+                  onAdd={(p) => setPolicies((prev) => [...prev, p])}
+                  onUpdate={(p) => setPolicies((prev) => prev.map((x) => (x.id === p.id ? p : x)))}
+                  onRemove={(id) => setPolicies((prev) => prev.filter((x) => x.id !== id))}
+                  onDuplicate={(p) => setPolicies((prev) => [
+                    ...prev,
+                    { ...p, id: `pol-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`, name: `${p.name} (copy)`, enabled: false },
+                  ])}
+                />
+              </Card>
+
               <Card>
                 <InterventionPanel
                   interventions={interventions}
@@ -228,6 +324,8 @@ export function SimulatorPage() {
                       state={selectedState}
                       run={run}
                       activeEvents={events}
+                      policies={policies}
+                      activePolicyIds={snapshot.activePolicyIds}
                     />
                   </div>
                 )}
@@ -239,6 +337,7 @@ export function SimulatorPage() {
                 playing={playing}
                 speed={speed}
                 events={events}
+                policies={policies}
                 onDayChange={(d) => { setPlaying(false); setCurrentDay(d) }}
                 onTogglePlay={() => {
                   if (currentDay >= run.days.length - 1) setCurrentDay(0)
@@ -290,10 +389,17 @@ export function SimulatorPage() {
                 </div>
                 {savedRuns.length === 0 ? (
                   <p className="text-xs text-ink-500">
-                    No saved scenarios yet. The chart compares total daily new infections across saved runs.
+                    No saved scenarios yet. Save runs to compare metrics and incidence curves.
+                    Tip: save a no-intervention baseline first, then add policies and save again.
                   </p>
                 ) : (
-                  <MultiRunChart runs={savedRuns.map((s) => s.run)} />
+                  <div className="space-y-4">
+                    <ComparisonMetricsTable runs={savedRuns} />
+                    {savedRuns.length >= 2 && (
+                      <ComparisonExplanation runs={savedRuns} />
+                    )}
+                    <MultiRunChart runs={savedRuns.map((s) => s.run)} />
+                  </div>
                 )}
               </Card>
             </div>
@@ -331,6 +437,59 @@ function DayLogFeed({ run, currentDay }: { run: SimulationRun; currentDay: numbe
         </ul>
       )}
     </Card>
+  )
+}
+
+function ComparisonMetricsTable({ runs }: { runs: { name: string; run: SimulationRun }[] }) {
+  const metrics = runs.map((s) => runMetrics(s.run, s.name))
+  const fmt = (n: number) => n.toLocaleString()
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs">
+        <thead>
+          <tr className="border-b border-ink-700 text-left text-ink-400">
+            <th className="pb-1.5 pr-3 font-medium">Scenario</th>
+            <th className="pb-1.5 pr-3 font-medium">Peak infectious</th>
+            <th className="pb-1.5 pr-3 font-medium">Peak day</th>
+            <th className="pb-1.5 pr-3 font-medium">Final cumulative</th>
+            <th className="pb-1.5 pr-3 font-medium">Attack rate</th>
+            <th className="pb-1.5 font-medium">Recovered</th>
+          </tr>
+        </thead>
+        <tbody>
+          {metrics.map((m) => (
+            <tr key={m.name} className="border-b border-ink-800 text-ink-200">
+              <td className="max-w-40 truncate py-1.5 pr-3 font-medium">{m.name}</td>
+              <td className="py-1.5 pr-3">{fmt(m.peakInfectious)}</td>
+              <td className="py-1.5 pr-3">{m.peakDay}</td>
+              <td className="py-1.5 pr-3">{fmt(m.finalCumulative)}</td>
+              <td className="py-1.5 pr-3">{(m.attackRate * 100).toFixed(1)}%</td>
+              <td className="py-1.5">{fmt(m.totalRecovered)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
+function ComparisonExplanation({ runs }: { runs: { name: string; run: SimulationRun }[] }) {
+  const baseline = runs[0]!
+  const lines = useMemo(
+    () => runs.slice(1).flatMap((r) => explainComparison(baseline, r)),
+    [runs, baseline],
+  )
+  return (
+    <div className="rounded-md border border-ink-700 bg-ink-850 p-3">
+      <p className="mb-1.5 text-xs font-semibold text-ink-200">
+        What the numbers show (first saved run = baseline)
+      </p>
+      <ul className="list-inside list-disc space-y-1 text-[11px] leading-relaxed text-ink-400">
+        {lines.map((l, i) => (
+          <li key={i}>{l}</li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

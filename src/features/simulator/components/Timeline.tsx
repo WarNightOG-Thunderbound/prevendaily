@@ -1,4 +1,4 @@
-import type { SimulationEvent } from '../engine/types'
+import type { PreventionPolicy, SimulationEvent } from '../engine/types'
 import { SPEEDS, type PlaybackSpeed } from '../playback'
 
 export type { PlaybackSpeed }
@@ -14,6 +14,7 @@ export function Timeline({
   playing,
   speed,
   events,
+  policies,
   onDayChange,
   onTogglePlay,
   onReset,
@@ -24,6 +25,7 @@ export function Timeline({
   playing: boolean
   speed: PlaybackSpeed
   events: SimulationEvent[]
+  policies?: PreventionPolicy[]
   onDayChange: (day: number) => void
   onTogglePlay: () => void
   onReset: () => void
@@ -33,6 +35,9 @@ export function Timeline({
   const eventTicks = events
     .filter((e) => e.startDay <= duration)
     .map((e) => ({ day: e.startDay, name: e.name }))
+  const policyTicks = (policies ?? [])
+    .filter((p) => p.enabled && p.startDay <= duration)
+    .map((p) => ({ day: p.startDay, name: p.name }))
 
   const btn =
     'rounded-md border border-ink-600 bg-ink-800 px-2.5 py-1.5 text-xs font-medium text-ink-200 hover:bg-ink-700 disabled:opacity-40'
@@ -118,15 +123,31 @@ export function Timeline({
         />
         {eventTicks.map((t) => (
           <div
-            key={`${t.day}-${t.name}`}
+            key={`ev-${t.day}-${t.name}`}
             className="absolute top-1/2 h-3 w-0.5 -translate-y-1/2 bg-amber-400"
             style={{ left: `${(t.day / duration) * 100}%` }}
             title={`Day ${t.day}: ${t.name}`}
           />
         ))}
+        {policyTicks.map((t) => (
+          <div
+            key={`pol-${t.day}-${t.name}`}
+            className="absolute top-1/2 h-3 w-0.5 -translate-y-1/2 bg-sky-400"
+            style={{ left: `${(t.day / duration) * 100}%` }}
+            title={`Day ${t.day}: policy "${t.name}"`}
+          />
+        ))}
       </div>
       <div className="mt-1 flex justify-between text-[11px] text-ink-500">
-        <span>Day 0 — scenario start</span>
+        <span>
+          Day 0 — scenario start
+          {eventTicks.length + policyTicks.length > 0 && (
+            <span className="ml-2">
+              <span className="mr-1 inline-block h-2 w-0.5 bg-amber-400 align-middle" /> events
+              <span className="mx-1 ml-2 inline-block h-2 w-0.5 bg-sky-400 align-middle" /> policies
+            </span>
+          )}
+        </span>
         <span>Day {duration} — end</span>
       </div>
     </div>

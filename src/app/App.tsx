@@ -3,6 +3,7 @@ import { Layout } from './Layout'
 import { DashboardPage } from '../pages/DashboardPage'
 import { IntelligencePage } from '../pages/IntelligencePage'
 import { SimulatorPage } from '../pages/SimulatorPage'
+import { PlannerPage } from '../pages/PlannerPage'
 import { DiseasesPage } from '../pages/DiseasesPage'
 import { PreventionPage } from '../pages/PreventionPage'
 import { AboutPage } from '../pages/AboutPage'
@@ -16,6 +17,7 @@ export default function App() {
           <Route index element={<DashboardPage />} />
           <Route path="intelligence" element={<IntelligencePage />} />
           <Route path="simulator" element={<SimulatorPage />} />
+          <Route path="planner" element={<PlannerPage />} />
           <Route path="diseases" element={<DiseasesPage />} />
           <Route path="prevention" element={<PreventionPage />} />
           <Route path="about" element={<AboutPage />} />

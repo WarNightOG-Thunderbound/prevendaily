@@ -2,10 +2,11 @@ import { NavLink, Outlet } from 'react-router-dom'
 
 const NAV_ITEMS: { to: string; label: string; end: boolean }[] = [
   { to: '/', label: 'Overview', end: true },
+  { to: '/simulator', label: 'Response Simulator', end: false },
+  { to: '/planner', label: 'AI Planner', end: false },
+  { to: '/diseases', label: 'Disease Library', end: false },
+  { to: '/prevention', label: 'Prevention Library', end: false },
   { to: '/intelligence', label: 'Intelligence', end: false },
-  { to: '/simulator', label: 'Simulator', end: false },
-  { to: '/diseases', label: 'Diseases', end: false },
-  { to: '/prevention', label: 'Prevention', end: false },
   { to: '/about', label: 'About', end: false },
 ]
 

@@ -70,6 +70,44 @@ Rules:
 - For disease-introduction, include proposedDisease with reasonable SEIR parameters.
 - Keep descriptions concise and honest about assumptions.`
 
+const PLAN_SYSTEM_PROMPT = `You are a public-health scenario planner for a disease transmission simulator. Convert the user's plain-language request into a structured JSON scenario draft.
+
+Return ONLY a JSON object (no markdown) with this shape:
+{
+  "diseaseId": string (optional — one of the catalogue ids if provided in context, else omit),
+  "disease": optional custom disease { "id","name","pathogenCategory","modelType" ("seir"|"vector-host"),"beta","sigma","gamma","limitations": string[], "vector" optional {mosquitoesPerHuman,bitingRate,mosquitoMortality,probVectorToHuman,probHumanToVector} },
+  "regionIds": string[] (ONLY from context.availableRegionIds; empty = all),
+  "originRegionId": string (one of regionIds),
+  "initialInfectious": number,
+  "initialExposed": number,
+  "durationDays": integer 7–730,
+  "policies": [{
+    "name": string,
+    "description": string,
+    "category": one of ["movement","closure","capacity","vaccination","vector-control","healthcare","custom"],
+    "target": one of ["general-population","commercial-stores","schools","public-transport","eligible-population","mosquito-vectors","healthcare","custom"],
+    "regionIds": string[] (subset of scenario regions; empty = all scenario regions),
+    "startDay": integer >= 0,
+    "endDay": integer > startDay or omit,
+    "schedule": { "daysOfWeek": [0-6, 0=Sunday] optional, "startHour": 0-23 optional, "endHour": 1-24 optional — endHour <= startHour means overnight wrap },
+    "effects": { optional numeric keys: contactMultiplier, mobilityMultiplier, vectorCapacityMultiplier, isolationRate (0-1), vaccinationDailyCapacity (persons/day), vaccinationCoverageTarget (0-1) },
+    "compliance": number 0-1,
+    "priority": integer
+  }],
+  "assumptions": string[],
+  "warnings": string[],
+  "clarifications": string[] (questions you could not resolve — empty if none)
+}
+
+Rules:
+- All scenarios are HYPOTHETICAL. You configure the scenario ONLY — you never produce simulation results or predictions.
+- Use ONLY regionIds from context.availableRegionIds.
+- Recurring schedules: "every Friday" → schedule.daysOfWeek [5]; "9 PM to 6 AM" → startHour 21, endHour 6 (overnight wrap); "every day" → omit daysOfWeek.
+- "Close schools" → target "schools"; "stores/shops/markets" → "commercial-stores"; "transport/bus/metro" → "public-transport"; "vaccination" → "eligible-population" (use vaccinationDailyCapacity + vaccinationCoverageTarget); "mosquito/vector control" → "mosquito-vectors" (vectorCapacityMultiplier); lockdown/curfew/distancing → "general-population".
+- Multipliers are fractions of normal activity: 0.5 = half. Capacity "70%" → multiplier 0.7.
+- If the request is ambiguous, fill reasonable defaults AND list the assumption in "assumptions" or ask in "clarifications".
+- Keep descriptions concise and honest about assumptions.`
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const json = (body: unknown, status = 200) =>
@@ -79,12 +117,25 @@ export default {
       })
 
     if (request.method === 'OPTIONS') return new Response(null, { headers: CORS })
-    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
 
     const url = new URL(request.url)
-    if (!url.pathname.endsWith('/api/ai/event') && url.pathname !== '/api/ai/event') {
+    // Accept /api/ai/plan, /api/ai/event, and bare worker root (defaults
+    // to the event endpoint for backward compatibility with deployments
+    // that set VITE_AI_ENDPOINT to the worker origin only).
+    const isPlan = url.pathname.endsWith('/api/ai/plan') || url.pathname.endsWith('/plan')
+    const isEvent = !isPlan && (
+      url.pathname === '/' ||
+      url.pathname.endsWith('/api/ai/event') ||
+      url.pathname.endsWith('/event')
+    )
+    if (!isPlan && !isEvent) {
       return json({ error: 'Not found' }, 404)
     }
+    // Health check for uptime monitors / debugging.
+    if (request.method === 'GET') {
+      return json({ ok: true, service: 'prevendaily-ai-proxy', plan: isPlan, event: isEvent })
+    }
+    if (request.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
 
     if (!env.AI_API_KEY) {
       return json({ error: 'AI backend not configured' }, 503)
@@ -119,7 +170,7 @@ export default {
           temperature: 0.4,
           response_format: { type: 'json_object' },
           messages: [
-            { role: 'system', content: SYSTEM_PROMPT },
+            { role: 'system', content: isPlan ? PLAN_SYSTEM_PROMPT : SYSTEM_PROMPT },
             {
               role: 'user',
               content: JSON.stringify({ prompt, context: payload.context ?? {} }),
@@ -148,7 +199,9 @@ export default {
         draft = JSON.parse(match[0])
       }
 
-      return json({ draft })
+      // Return both keys so a bare worker-origin VITE_AI_ENDPOINT works
+      // for either client regardless of which prompt was used.
+      return json({ plan: draft, draft })
     } catch (e) {
       return json({ error: `Upstream failure: ${e instanceof Error ? e.message : 'unknown'}` }, 502)
     }

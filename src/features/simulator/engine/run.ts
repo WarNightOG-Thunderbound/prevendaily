@@ -2,7 +2,6 @@ import { REGIONS, DEFAULT_MOBILITY, getRegion } from './regions'
 import type {
   DaySnapshot,
   MobilityLink,
-  PreventionPolicy,
   Region,
   RegionDayState,
   ScenarioConfig,
