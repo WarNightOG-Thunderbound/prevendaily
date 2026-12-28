@@ -38,6 +38,8 @@ npm run dev        # http://localhost:5173
   Leaflet + OpenStreetMap (free tiles, no API key)
 - **Backend/data**: Firebase **Spark** plan — Firestore + Hosting only. No Cloud Functions,
   no paid services. App works fully without Firebase configured (demo data mode).
+- **AI events**: optional Cloudflare Worker proxy (`worker/`) holds the provider key
+  server-side; falls back to a labelled offline interpreter when unconfigured.
 - **Testing**: Vitest + Testing Library
 
 ## Repository layout

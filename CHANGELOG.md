@@ -4,6 +4,39 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions are date-based during the hackathon.
 
+## [Unreleased] — Simulator redesign (Phase 2)
+
+### Added
+- Multi-region deterministic simulation engine (`features/simulator/engine/`):
+  SEIR for directly-transmitted diseases, simplified Ross–Macdonald
+  vector–host model for dengue, mobility-coupled regions, scheduled events
+  and interventions with full input validation. 14 engine unit tests.
+- Region dataset: 18 demonstration regions (Pakistan-focused + neighbours)
+  with real coordinates and approximate populations.
+- Interactive simulator command centre: attack-rate map, region inspector
+  with live compartment state, timeline (play/pause/reset/speed/scrubber),
+  live stats bar, engine-generated event log, compartment/new-infection/
+  regional charts, scenario comparison.
+- Event & intervention panels: schedule disease introductions, mutations,
+  environmental, movement, healthcare-capacity, intervention, vaccination,
+  closure and custom events.
+- AI Event Creator (CREATE EVENT): natural-language prompt → backend
+  `/api/ai/event` → schema-validated draft → editable review panel →
+  confirmed `SimulationEvent`. Offline template fallback when no backend.
+- Cloudflare Worker AI proxy (`worker/`): minimal, secret-keyed, rate-limited,
+  OpenAI-compatible; deploy docs in DEVELOPMENT.md.
+- Editable map-boundary presentation config (`src/config/mapPresentation.ts`)
+  separating disputed-territory labelling from simulation data.
+- AI validation + interpreter unit tests (9 tests).
+
+### Changed
+- Simulator page fully rebuilt; old single-population SEIR calculator removed.
+- Status badge "Modelled" relabelled "Model output" for clarity.
+
+### Notes
+- Live data ingestion, production detection, Hosting/Firebase deploy and
+  worker deploy still require human action/API keys.
+
 ## [Unreleased] — Phase 1 foundation
 
 ### Added

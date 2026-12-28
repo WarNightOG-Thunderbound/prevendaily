@@ -38,6 +38,29 @@ Without `.env.local`, the app stays in demo-data mode.
 | `npm run lint`    | oxlint                                         |
 | `npm run preview` | Serve the production build locally             |
 
+## Optional: AI Event Creator backend (Cloudflare Worker)
+
+The simulator's CREATE EVENT feature calls our own `/api/ai/event` endpoint.
+Firebase Spark cannot run server-side code (Cloud Functions = Blaze), so a
+minimal **Cloudflare Worker** (free tier, 100k req/day) proxies to the AI
+provider and holds the API key as a server-side secret.
+
+```bash
+cd worker
+npm install
+npx wrangler secret put AI_API_KEY   # provider key — never commit
+npx wrangler secret put AI_MODEL     # e.g. gpt-4o-mini
+npx wrangler deploy
+```
+
+Then set `VITE_AI_ENDPOINT=https://<worker>.<subdomain>.workers.dev/api/ai/event`
+in `.env.local`. For local dev: `cd worker && npx wrangler dev` (Vite proxies
+`/api` → `localhost:8787`). Without a backend, CREATE EVENT falls back to a
+clearly-labelled **offline template interpreter** — the app stays usable.
+
+All AI output is schema-validated (`src/services/ai/validate.ts`) before the
+user can review and confirm it. The key never reaches the browser.
+
 ## Git workflow
 
 - `main` is the integration branch; keep it deployable.
@@ -80,12 +103,32 @@ Without `.env.local`, the app stays in demo-data mode.
 | Observation repository + demo dataset | ✅ Done (demo data only) |
 | Intelligence map (Leaflet/OSM) + filters + table | ✅ Done |
 | Statistical signal detection (simple ratio heuristic) | ✅ Done (Phase 1 heuristic) |
-| SEIR simulator + interventions + charts + comparison | ✅ Done (basic model) |
+| Multi-region simulation engine (SEIR + vector-host, events, interventions) | ✅ Done |
+| Interactive simulator: timeline, map, inspector, charts, comparison | ✅ Done |
+| AI Event Creator: service, validation, review UI, offline fallback | ✅ Done |
+| AI backend proxy (Cloudflare Worker) | ✅ Code ready — needs deploy + key |
 | Diseases & Prevention pages | ✅ Done (curated catalogue) |
 | Firestore client + security rules | ✅ Configured, not yet populated |
 | Live data ingestion pipeline | ⬜ Planned (Phase 2) |
 | Firebase project + Hosting deployment | ⬜ Requires human action |
 | Authentication | ⬜ Not required yet |
+
+### Simulator architecture
+
+- `src/features/simulator/engine/` — deterministic engine. `run.ts` precomputes
+  every day (snapshot per day) so the timeline can scrub freely. SEIR for
+  directly-transmitted diseases; simplified Ross–Macdonald vector–host model
+  for dengue; regions coupled via a documented mobility-mixing term.
+- `regions.ts` — 18 demonstration regions (Pakistan-focused + neighbours).
+  Populations are approximate metro estimates — replace with census data.
+- `events`/`interventions` resolve to per-region-per-day modifiers; all inputs
+  validated by `validateScenario` before execution.
+- `src/services/ai/` — event-draft generation: backend call → schema
+  validation → user review → `SimulationEvent`. Offline template fallback.
+- `worker/` — Cloudflare Worker AI proxy (see above).
+- `src/config/mapPresentation.ts` — editable boundary-presentation policy
+  (Palestine label, Pakistan-administered Kashmir, disputed-area disclaimer)
+  kept separate from simulation logic.
 
 ## Contributing
 
