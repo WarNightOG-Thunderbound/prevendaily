@@ -209,6 +209,6 @@ export interface SimulationRun {
   days: DaySnapshot[]
   /** Region metadata for rendering. */
   regions: Region[]
-  /** Effective R estimate at day 0: beta/gamma (SEIR) — documented approximation. */
-  initialReproductionEstimate: number
+  /** Effective R estimate at day 0: beta/gamma (SEIR); null for vector-host. */
+  initialReproductionEstimate: number | null
 }

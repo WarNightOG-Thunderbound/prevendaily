@@ -1,301 +1,364 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import { PageHeader } from '../components/ui/PageHeader'
 import { Card } from '../components/ui/Card'
-import { StatCard } from '../components/ui/StatCard'
 import { EmptyState } from '../components/ui/EmptyState'
-import { CompartmentChart, ComparisonChart } from '../features/simulator/SimulationCharts'
-import { runSimulation, validateConfig } from '../features/simulator/sir'
-import { DISEASES, getDisease } from '../services/data/diseases'
-import { NO_INTERVENTIONS } from '../types/models'
-import type { Interventions, SimulationConfig, SimulationResult } from '../types/models'
+import { ScenarioSetup } from '../features/simulator/components/ScenarioSetup'
+import { SimulationMap } from '../features/simulator/components/SimulationMap'
+import { RegionInspector } from '../features/simulator/components/RegionInspector'
+import { Timeline } from '../features/simulator/components/Timeline'
+import type { PlaybackSpeed } from '../features/simulator/playback'
+import { StatsBar } from '../features/simulator/components/StatsBar'
+import { CompartmentChart, MultiRunChart, NewInfectionsChart, RegionalChart } from '../features/simulator/components/SimulationCharts'
+import { EventPanel } from '../features/simulator/components/EventPanel'
+import { InterventionPanel } from '../features/simulator/components/InterventionPanel'
+import { runScenario } from '../features/simulator/engine/run'
+import { SIM_DISEASES } from '../features/simulator/engine/diseases'
+import { DEFAULT_MOBILITY, REGIONS, getRegion } from '../features/simulator/engine/regions'
+import type {
+  ScenarioConfig,
+  ScheduledIntervention,
+  SimDiseaseParams,
+  SimulationEvent,
+  SimulationRun,
+} from '../features/simulator/engine/types'
+import type { EventDraft } from '../services/ai/types'
 
-const selectCls =
-  'w-full rounded-md border border-ink-600 bg-ink-800 px-2.5 py-1.5 text-sm text-ink-100 focus:border-accent-500 focus:outline-none'
-const inputCls = selectCls
-const labelCls = 'mb-1 block text-xs font-medium text-ink-400'
-
-const DEFAULT_POPULATION = 100_000
 const DEFAULT_DURATION = 160
-
-function defaultsForDisease(diseaseId: string): Pick<SimulationConfig, 'beta' | 'gamma' | 'sigma'> {
-  const d = getDisease(diseaseId) ?? DISEASES[0]!
-  const infectiousDays = (d.infectiousDays.min + d.infectiousDays.max) / 2
-  const incubationDays = (d.incubationDays.min + d.incubationDays.max) / 2
-  const gamma = 1 / infectiousDays
-  const sigma = 1 / incubationDays
-  const r0Mid = (d.r0Range.min + d.r0Range.max) / 2
-  return { gamma, sigma, beta: r0Mid * gamma }
-}
+const DEFAULT_REGIONS = REGIONS.filter((r) => r.country === 'Pakistan').map((r) => r.id)
 
 export function SimulatorPage() {
-  const [diseaseId, setDiseaseId] = useState(DISEASES[0]!.id)
-  const [scenarioName, setScenarioName] = useState('Baseline')
-  const [population, setPopulation] = useState(DEFAULT_POPULATION)
-  const [initialInfected, setInitialInfected] = useState(10)
+  // --- Scenario configuration state ---
+  const [disease, setDisease] = useState<SimDiseaseParams>(() => ({ ...SIM_DISEASES[0]! }))
+  const [customDiseases, setCustomDiseases] = useState<SimDiseaseParams[]>([])
+  const [regionIds, setRegionIds] = useState<string[]>(DEFAULT_REGIONS)
+  const [originRegionId, setOriginRegionId] = useState('lahore')
+  const [initialInfectious, setInitialInfectious] = useState(50)
+  const [initialExposed, setInitialExposed] = useState(0)
   const [durationDays, setDurationDays] = useState(DEFAULT_DURATION)
-  const [beta, setBeta] = useState(() => defaultsForDisease(DISEASES[0]!.id).beta)
-  const [gamma, setGamma] = useState(() => defaultsForDisease(DISEASES[0]!.id).gamma)
-  const [sigma, setSigma] = useState(() => defaultsForDisease(DISEASES[0]!.id).sigma)
-  const [interventions, setInterventions] = useState<Interventions>({ ...NO_INTERVENTIONS })
-  const [result, setResult] = useState<SimulationResult | null>(null)
-  const [comparison, setComparison] = useState<SimulationResult[]>([])
-  const [errors, setErrors] = useState<string[]>([])
+  const [events, setEvents] = useState<SimulationEvent[]>([])
+  const [interventions, setInterventions] = useState<ScheduledIntervention[]>([])
 
-  const disease = getDisease(diseaseId)!
+  // --- Playback state ---
+  const [currentDay, setCurrentDay] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState<PlaybackSpeed>(2)
+  const [selectedRegionId, setSelectedRegionId] = useState<string | null>('lahore')
+  const [savedRuns, setSavedRuns] = useState<{ name: string; run: SimulationRun }[]>([])
 
-  function applyDiseaseDefaults(id: string) {
-    const d = defaultsForDisease(id)
-    setBeta(d.beta)
-    setGamma(d.gamma)
-    setSigma(d.sigma)
-  }
-
-  function handleRun(addToComparison: boolean) {
-    const config: SimulationConfig = {
-      diseaseId,
-      scenarioName: scenarioName.trim() || 'Scenario',
-      population,
-      initialInfected,
+  // --- Derived: run the deterministic engine ---
+  const config = useMemo<ScenarioConfig>(
+    () => ({
+      disease,
+      regionIds,
       durationDays,
-      beta,
-      gamma,
-      sigma,
+      initialInfectious: originRegionId ? { [originRegionId]: initialInfectious } : {},
+      initialExposed: originRegionId && initialExposed > 0 ? { [originRegionId]: initialExposed } : {},
+      mobility: DEFAULT_MOBILITY,
+      events,
       interventions,
+    }),
+    [disease, regionIds, durationDays, originRegionId, initialInfectious, initialExposed, events, interventions],
+  )
+
+  const { run, runError } = useMemo<{ run: SimulationRun | null; runError: string | null }>(() => {
+    try {
+      return { run: runScenario(config), runError: null }
+    } catch (e) {
+      return { run: null, runError: e instanceof Error ? e.message : 'Invalid scenario' }
     }
-    const validationErrors = validateConfig(config)
-    if (validationErrors.length > 0) {
-      setErrors(validationErrors)
+  }, [config])
+
+  // Reset playback when the scenario changes.
+  const configKey = JSON.stringify({
+    d: disease.id, beta: disease.beta, sigma: disease.sigma, gamma: disease.gamma,
+    r: regionIds, o: originRegionId, i: initialInfectious, e: initialExposed,
+    dur: durationDays, ev: events.map((x) => x.id), iv: interventions.map((x) => x.id),
+  })
+  const prevKey = useRef(configKey)
+  useEffect(() => {
+    if (prevKey.current !== configKey) {
+      prevKey.current = configKey
+      setCurrentDay(0)
+      setPlaying(false)
+    }
+  }, [configKey])
+
+  // Playback timer: `speed` = simulated days per second baseline.
+  useEffect(() => {
+    if (!playing || !run) return
+    const msPerDay = 250 / speed
+    const t = setInterval(() => {
+      setCurrentDay((d) => {
+        if (d >= run.days.length - 1) {
+          setPlaying(false)
+          return d
+        }
+        return d + 1
+      })
+    }, msPerDay)
+    return () => clearInterval(t)
+  }, [playing, speed, run])
+
+  const snapshot = run?.days[Math.min(currentDay, (run?.days.length ?? 1) - 1)]
+  const selectedRegion = selectedRegionId ? getRegion(selectedRegionId) : null
+  const selectedState = selectedRegionId && snapshot ? snapshot.regions[selectedRegionId] : null
+
+  function toggleRegion(id: string) {
+    if (id === '__toggle_all__') {
+      const all = REGIONS.map((r) => r.id)
+      setRegionIds((prev) => (prev.length === all.length ? [] : all))
       return
     }
-    setErrors([])
-    try {
-      const res = runSimulation(config)
-      setResult(res)
-      if (addToComparison) {
-        setComparison((prev) => {
-          const next = [...prev.filter((r) => r.config.scenarioName !== res.config.scenarioName), res]
-          return next.slice(0, 4)
-        })
-      }
-    } catch (e) {
-      setErrors([e instanceof Error ? e.message : 'Simulation failed'])
-    }
+    setRegionIds((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    )
   }
 
-  const iv = interventions
-  const setIv = (patch: Partial<Interventions>) =>
-    setInterventions((prev) => ({ ...prev, ...patch }))
+  function handleAddEvent(ev: SimulationEvent, draft?: EventDraft) {
+    // If the draft proposes a new disease, register it as a custom disease
+    // and switch the scenario to it (single-pathogen model limitation).
+    if (draft?.proposedDisease) {
+      const pd = draft.proposedDisease
+      setCustomDiseases((prev) => (prev.some((d) => d.id === pd.id) ? prev : [...prev, pd]))
+      setDisease({ ...pd })
+    }
+    setEvents((prev) => [...prev, ev])
+  }
 
-  const sliderCls = 'w-full accent-accent-500'
-
-  const comparisonResults = useMemo(() => {
-    const base = result && !comparison.some((r) => r === result) ? [result] : []
-    return [...comparison, ...base].slice(0, 4)
-  }, [comparison, result])
+  const allDiseases = useMemo(
+    () => [...SIM_DISEASES, ...customDiseases],
+    [customDiseases],
+  )
 
   return (
     <div>
       <PageHeader
         title="Outbreak simulator"
-        description="Hypothetical SEIR scenario modelling. All outputs are model results for exploration — not predictions of real outbreaks."
+        description="Interactive scenario simulation — deterministic SEIR/vector-host model across regions. All outputs are hypothetical model results, not predictions."
+        actions={
+          <Link to="/about" className="text-xs text-ink-400 hover:text-accent-400">
+            Model documentation →
+          </Link>
+        }
       />
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        {/* Configuration */}
-        <Card title="Scenario configuration" className="lg:col-span-1">
-          <div className="space-y-4">
-            <div>
-              <label className={labelCls} htmlFor="disease">Disease</label>
-              <select
-                id="disease"
-                className={selectCls}
-                value={diseaseId}
-                onChange={(e) => {
-                  setDiseaseId(e.target.value)
-                  applyDiseaseDefaults(e.target.value)
+      {runError && (
+        <div className="mb-4 rounded-md border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-sm text-rose-300">
+          {runError}
+        </div>
+      )}
+
+      {!run || !snapshot ? (
+        <EmptyState message="Configure a valid scenario to run the simulation." />
+      ) : (
+        <>
+          <StatsBar snapshot={snapshot} run={run} day={currentDay} />
+
+          <div className="mt-4 grid gap-4 xl:grid-cols-[300px_1fr]">
+            {/* Left rail: setup + events + interventions */}
+            <div className="space-y-4">
+              <Card title="Scenario setup">
+                <ScenarioSetup
+                  disease={disease}
+                  onDiseaseChange={setDisease}
+                  regionIds={regionIds}
+                  onToggleRegion={toggleRegion}
+                  originRegionId={originRegionId}
+                  onOriginChange={setOriginRegionId}
+                  initialInfectious={initialInfectious}
+                  onInitialInfectiousChange={setInitialInfectious}
+                  initialExposed={initialExposed}
+                  onInitialExposedChange={setInitialExposed}
+                  durationDays={durationDays}
+                  onDurationChange={setDurationDays}
+                />
+              </Card>
+
+              <Card title="Disease catalogue">
+                <DiseaseQuickPick
+                  diseases={allDiseases}
+                  currentId={disease.id}
+                  onPick={(id) => {
+                    const d = allDiseases.find((x) => x.id === id)
+                    if (d) setDisease({ ...d })
+                  }}
+                />
+              </Card>
+
+              <Card>
+                <EventPanel
+                  events={events}
+                  currentDay={currentDay}
+                  durationDays={durationDays}
+                  availableRegionIds={regionIds}
+                  onAddEvent={handleAddEvent}
+                  onRemoveEvent={(id) => setEvents((prev) => prev.filter((e) => e.id !== id))}
+                />
+              </Card>
+
+              <Card>
+                <InterventionPanel
+                  interventions={interventions}
+                  durationDays={durationDays}
+                  availableRegionIds={regionIds}
+                  onAdd={(iv) => setInterventions((prev) => [...prev, iv])}
+                  onRemove={(id) => setInterventions((prev) => prev.filter((i) => i.id !== id))}
+                />
+              </Card>
+            </div>
+
+            {/* Main: map + inspector + timeline + charts */}
+            <div className="space-y-4">
+              <Card
+                title="Geographic progression"
+                subtitle={`Day ${currentDay} — hypothetical model output`}
+              >
+                <SimulationMap
+                  snapshot={snapshot}
+                  regions={run.regions}
+                  events={events}
+                  selectedRegionId={selectedRegionId}
+                  onSelectRegion={setSelectedRegionId}
+                />
+                {selectedRegion && selectedState && (
+                  <div className="mt-3 rounded-md border border-ink-700 bg-ink-850 p-3">
+                    <RegionInspector
+                      region={selectedRegion}
+                      state={selectedState}
+                      run={run}
+                      activeEvents={events}
+                    />
+                  </div>
+                )}
+              </Card>
+
+              <Timeline
+                day={currentDay}
+                duration={run.days.length - 1}
+                playing={playing}
+                speed={speed}
+                events={events}
+                onDayChange={(d) => { setPlaying(false); setCurrentDay(d) }}
+                onTogglePlay={() => {
+                  if (currentDay >= run.days.length - 1) setCurrentDay(0)
+                  setPlaying((p) => !p)
                 }}
-              >
-                {DISEASES.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-              <p className="mt-1 text-xs text-ink-500">{disease.pathogen}</p>
-            </div>
-
-            <div>
-              <label className={labelCls} htmlFor="scenarioName">Scenario name</label>
-              <input
-                id="scenarioName"
-                className={inputCls}
-                value={scenarioName}
-                onChange={(e) => setScenarioName(e.target.value)}
-                placeholder="e.g. Baseline, High vaccination"
+                onReset={() => { setPlaying(false); setCurrentDay(0) }}
+                onSpeedChange={setSpeed}
               />
-            </div>
 
-            <div className="grid grid-cols-3 gap-3">
-              <div>
-                <label className={labelCls} htmlFor="population">Population</label>
-                <input
-                  id="population"
-                  type="number"
-                  min={100}
-                  className={inputCls}
-                  value={population}
-                  onChange={(e) => setPopulation(Number(e.target.value))}
-                />
+              <div className="grid gap-4 lg:grid-cols-3">
+                <Card title="Compartments" className="lg:col-span-1">
+                  <CompartmentChart run={run} currentDay={currentDay} />
+                </Card>
+                <Card title="New infections / day" className="lg:col-span-1">
+                  <NewInfectionsChart run={run} currentDay={currentDay} />
+                </Card>
+                <Card title="By region" className="lg:col-span-1">
+                  <RegionalChart run={run} currentDay={currentDay} />
+                </Card>
               </div>
-              <div>
-                <label className={labelCls} htmlFor="initialInfected">Initial infected</label>
-                <input
-                  id="initialInfected"
-                  type="number"
-                  min={0}
-                  className={inputCls}
-                  value={initialInfected}
-                  onChange={(e) => setInitialInfected(Number(e.target.value))}
-                />
-              </div>
-              <div>
-                <label className={labelCls} htmlFor="duration">Days</label>
-                <input
-                  id="duration"
-                  type="number"
-                  min={1}
-                  max={3650}
-                  className={inputCls}
-                  value={durationDays}
-                  onChange={(e) => setDurationDays(Number(e.target.value))}
-                />
-              </div>
-            </div>
 
-            <details className="rounded-md border border-ink-700 bg-ink-850 p-3">
-              <summary className="cursor-pointer text-xs font-medium text-ink-300">
-                Transmission parameters (advanced)
-              </summary>
-              <div className="mt-3 space-y-3">
-                <ParamField label={`Beta (transmission rate) — ${(beta).toFixed(3)}`}>
-                  <input type="range" min={0.01} max={3} step={0.01} value={beta} onChange={(e) => setBeta(Number(e.target.value))} className={sliderCls} />
-                </ParamField>
-                <ParamField label={`Gamma (recovery rate) — ${(gamma).toFixed(3)}`}>
-                  <input type="range" min={0.02} max={1} step={0.01} value={gamma} onChange={(e) => setGamma(Number(e.target.value))} className={sliderCls} />
-                </ParamField>
-                <ParamField label={`Sigma (incubation rate) — ${(sigma).toFixed(3)}`}>
-                  <input type="range" min={0.02} max={1} step={0.01} value={sigma} onChange={(e) => setSigma(Number(e.target.value))} className={sliderCls} />
-                </ParamField>
-                <p className="text-xs text-ink-500">
-                  Defaults derived from {disease.name}: R₀ ≈ {((disease.r0Range.min + disease.r0Range.max) / 2).toFixed(1)},
-                  infectious {disease.infectiousDays.min}–{disease.infectiousDays.max}d,
-                  incubation {disease.incubationDays.min}–{disease.incubationDays.max}d.
-                </p>
-              </div>
-            </details>
-
-            <fieldset className="rounded-md border border-ink-700 bg-ink-850 p-3">
-              <legend className="px-1 text-xs font-medium text-ink-300">Interventions</legend>
-              <div className="space-y-3">
-                <ParamField label={`Vaccination coverage — ${(iv.vaccinationCoverage * 100).toFixed(0)}%`}>
-                  <input type="range" min={0} max={0.95} step={0.05} value={iv.vaccinationCoverage} onChange={(e) => setIv({ vaccinationCoverage: Number(e.target.value) })} className={sliderCls} />
-                </ParamField>
-                <ParamField label={`Isolation of infectious — ${(iv.isolationRate * 100).toFixed(0)}%`}>
-                  <input type="range" min={0} max={0.9} step={0.05} value={iv.isolationRate} onChange={(e) => setIv({ isolationRate: Number(e.target.value) })} className={sliderCls} />
-                </ParamField>
-                <ParamField label={`Masking / hygiene (contact ×${iv.contactMultiplier.toFixed(2)})`}>
-                  <input type="range" min={0.3} max={1} step={0.05} value={iv.contactMultiplier} onChange={(e) => setIv({ contactMultiplier: Number(e.target.value) })} className={sliderCls} />
-                </ParamField>
-                <ParamField label={`Distancing / gathering limits (contact ×${iv.distancingMultiplier.toFixed(2)})`}>
-                  <input type="range" min={0.3} max={1} step={0.05} value={iv.distancingMultiplier} onChange={(e) => setIv({ distancingMultiplier: Number(e.target.value) })} className={sliderCls} />
-                </ParamField>
-              </div>
-            </fieldset>
-
-            {errors.length > 0 && (
-              <ul className="rounded-md border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-400">
-                {errors.map((e) => (
-                  <li key={e}>{e}</li>
-                ))}
-              </ul>
-            )}
-
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => handleRun(false)}
-                className="flex-1 rounded-md bg-accent-600 px-3 py-2 text-sm font-medium text-ink-950 hover:bg-accent-500"
-              >
-                Run simulation
-              </button>
-              <button
-                type="button"
-                onClick={() => handleRun(true)}
-                className="flex-1 rounded-md border border-ink-600 px-3 py-2 text-sm font-medium text-ink-200 hover:bg-ink-800"
-              >
-                Run &amp; compare
-              </button>
-            </div>
-          </div>
-        </Card>
-
-        {/* Results */}
-        <div className="space-y-4 lg:col-span-2">
-          {!result ? (
-            <Card>
-              <EmptyState message="Configure a scenario and run the simulation. The SEIR model computes daily compartment counts; results are hypothetical model outputs." />
-            </Card>
-          ) : (
-            <>
-              <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                <StatCard label="Total infected" value={result.totalInfected.toLocaleString()} hint={`attack rate ${(result.attackRate * 100).toFixed(1)}%`} />
-                <StatCard label="Peak infectious" value={result.peakInfectious.toLocaleString()} hint={`day ${result.peakDay}`} tone="warn" />
-                <StatCard label="R₀ (beta/gamma)" value={result.basicReproductionNumber.toFixed(2)} hint="basic reproduction number" />
-                <StatCard
-                  label="Interventions"
-                  value={result.hasInterventions ? 'Active' : 'None'}
-                  hint={result.config.scenarioName}
-                  tone={result.hasInterventions ? 'accent' : 'default'}
-                />
-              </div>
+              <DayLogFeed run={run} currentDay={currentDay} />
 
               <Card
-                title="Compartment dynamics"
-                subtitle={`${result.config.scenarioName} — hypothetical model output`}
+                title="Scenario comparison"
+                subtitle="Save the current run, change parameters or add events, re-run, and compare incidence curves."
               >
-                <CompartmentChart result={result} />
+                <div className="mb-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (savedRuns.length >= 4) return
+                      setSavedRuns((prev) => [...prev, { name: `${disease.name} run ${prev.length + 1}`, run }])
+                    }}
+                    disabled={savedRuns.length >= 4}
+                    className="rounded-md border border-ink-600 px-3 py-1.5 text-xs font-medium text-ink-200 hover:bg-ink-800 disabled:opacity-40"
+                  >
+                    Save this scenario ({savedRuns.length}/4)
+                  </button>
+                  {savedRuns.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSavedRuns([])}
+                      className="text-xs text-ink-400 hover:text-ink-200"
+                    >
+                      Clear saved
+                    </button>
+                  )}
+                </div>
+                {savedRuns.length === 0 ? (
+                  <p className="text-xs text-ink-500">
+                    No saved scenarios yet. The chart compares total daily new infections across saved runs.
+                  </p>
+                ) : (
+                  <MultiRunChart runs={savedRuns.map((s) => s.run)} />
+                )}
               </Card>
-            </>
-          )}
-
-          {comparisonResults.length > 0 && (
-            <Card
-              title="Scenario comparison"
-              subtitle="Daily new infections across saved runs (hypothetical model outputs)"
-              actions={
-                <button
-                  type="button"
-                  onClick={() => setComparison([])}
-                  className="text-xs text-ink-400 hover:text-ink-200"
-                >
-                  Clear
-                </button>
-              }
-            >
-              <ComparisonChart results={comparisonResults} />
-            </Card>
-          )}
-        </div>
-      </div>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   )
 }
 
-function ParamField({ label, children }: { label: string; children: ReactNode }) {
+/** Engine-generated day log feed — honest notifications only. */
+function DayLogFeed({ run, currentDay }: { run: SimulationRun; currentDay: number }) {
+  const entries = useMemo(() => {
+    const out: { day: number; text: string }[] = []
+    for (let d = Math.max(0, currentDay - 30); d <= currentDay; d++) {
+      const snap = run.days[d]
+      if (!snap) continue
+      for (const line of snap.log) out.push({ day: d, text: line })
+    }
+    return out.slice(-12).reverse()
+  }, [run, currentDay])
+
   return (
-    <div>
-      <label className="mb-1 block text-[11px] text-ink-400">{label}</label>
-      {children}
+    <Card title="Event log" subtitle="Engine-generated notifications for recent days">
+      {entries.length === 0 ? (
+        <p className="text-xs text-ink-500">No events yet — play the simulation or add events.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {entries.map((e, i) => (
+            <li key={`${e.day}-${i}`} className="flex gap-2 text-xs">
+              <span className="w-12 shrink-0 font-mono text-ink-500">d{e.day}</span>
+              <span className="text-ink-300">{e.text}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  )
+}
+
+function DiseaseQuickPick({
+  diseases,
+  currentId,
+  onPick,
+}: {
+  diseases: SimDiseaseParams[]
+  currentId: string
+  onPick: (id: string) => void
+}) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {diseases.map((d) => (
+        <button
+          key={d.id}
+          type="button"
+          onClick={() => onPick(d.id)}
+          className={`rounded-md border px-2 py-1 text-xs ${
+            d.id === currentId
+              ? 'border-accent-500 bg-accent-500/10 text-accent-300'
+              : 'border-ink-600 text-ink-300 hover:bg-ink-800'
+          }`}
+        >
+          {d.name}
+        </button>
+      ))}
     </div>
   )
 }

@@ -359,10 +359,6 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
     // --- Compute today's fluxes (pure read of current state) ---
     const pressure = new Map<string, number>()
     for (const r of regions) {
-      const st = state.get(r.id)!
-      const N = r.population
-      const isoRate = clamp(iso.get(r.id) ?? 0, 0, 0.95)
-      const Ieff = st.I * (1 - isoRate)
       let imported = 0
       for (const link of mobilityByRegion.get(r.id) ?? []) {
         const otherId = link.a === r.id ? link.b : link.a

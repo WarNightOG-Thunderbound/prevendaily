@@ -48,12 +48,21 @@ export function AboutPage() {
 
         <Card title="Simulation model">
           <p className="text-sm text-ink-300">
-            The simulator implements a deterministic SEIR compartment model integrated with daily
-            steps. Interventions modify transmission parameters: vaccination moves a fraction of the
-            population to the immune compartment at t=0; isolation reduces the effective transmission
-            rate; masking/hygiene and distancing scale contact rates. The model ignores age
-            structure, waning immunity, imports and stochastic effects. <strong className="text-ink-100">All
-            outputs are hypothetical model results, not predictions.</strong>
+            The simulator is a deterministic <strong className="text-ink-100">metapopulation</strong>{' '}
+            model: each region runs an SEIR compartment model (S→E→I→R) for directly-transmitted
+            diseases, or a simplified Ross–Macdonald-style vector–host model for dengue, and
+            regions are coupled through a documented daily mobility-mixing term. Interventions
+            modify real model parameters: vaccination moves susceptibles to the immune
+            compartment, isolation reduces infectious contact, masking/distancing scale contact
+            rates, and environmental events scale vector carrying capacity. Healthcare capacity
+            affects a strain <em>display metric only</em> — the model does not compute mortality.
+            Events (disease introductions, mutations, campaigns, closures) are scheduled by day
+            and validated before execution.{' '}
+            <strong className="text-ink-100">All outputs are hypothetical model results, not predictions.</strong>
+          </p>
+          <p className="mt-2 text-sm text-ink-300">
+            Known limitations per disease are listed in the simulator's "Model parameters"
+            panel. Population figures are demonstration estimates.
           </p>
         </Card>
 

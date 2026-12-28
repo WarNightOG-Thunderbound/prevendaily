@@ -14,7 +14,7 @@ const STYLES: Record<DataStatus, { label: string; cls: string }> = {
     cls: 'border-amber-400/40 bg-amber-400/10 text-amber-400',
   },
   modelled: {
-    label: 'Modelled',
+    label: 'Model output',
     cls: 'border-ink-500 bg-ink-700/40 text-ink-300',
   },
 }
