@@ -2,6 +2,7 @@ import { REGIONS, DEFAULT_MOBILITY, getRegion } from './regions'
 import type {
   DaySnapshot,
   MobilityLink,
+  PreventionPolicy,
   Region,
   RegionDayState,
   ScenarioConfig,
@@ -10,40 +11,66 @@ import type {
   SimulationRun,
   ScheduledIntervention,
 } from './types'
+import {
+  combinePolicyEffects,
+  HOURS_PER_DAY,
+  isPolicyActiveAt,
+  isPolicyActiveOnDay,
+} from './policies'
 
 /**
  * Deterministic metapopulation transmission engine.
  *
+ * TIME MODEL — HOURLY SUB-STEPS, DAILY SNAPSHOTS
+ * -------------------------------------------------
+ * The ODE system is integrated in hourly steps (24 per simulated day,
+ * dt = 1/24 day) so prevention policies with intraday schedules
+ * (e.g. "stores closed 21:00–06:00", "Fridays only") activate and
+ * deactivate at the correct simulated hour. All rate parameters are
+ * per-day; hourly fluxes scale by dt. Snapshot semantics are unchanged:
+ * snapshot[day] shows start-of-day compartments and `newInfections` is
+ * the total accrued DURING that day. Events and legacy interventions
+ * remain day-granular (their modifiers are constant across the day's
+ * 24 hours); only PreventionPolicy objects get hourly resolution.
+ *
  * MODEL (directly-transmitted diseases, modelType 'seir'):
  *
- *   Per region i, per day:
- *     infectionFlux_i = beta_i * S_i * P_i
+ *   Per region i, per hour:
+ *     infectionFlux_i = beta_i * S_i * P_i * dt
  *     P_i = Ieff_i / N_i + Σ_j mix_ij * Ieff_j / N_j        (imported prevalence)
  *     Ieff_i = I_i * (1 - isolationRate_i)
  *     beta_i = disease.beta * betaMult_i * contactMult_i
  *     mix_ij = link.mixing * min(mobilityMult_i, mobilityMult_j)
  *
  *   S' = S - infectionFlux
- *   E' = E + infectionFlux - sigma*E
- *   I' = I + sigma*E - gamma*I
- *   R' = R + gamma*I
+ *   E' = E + infectionFlux - sigma*E*dt
+ *   I' = I + sigma*E*dt - gamma*I*dt
+ *   R' = R + gamma*I*dt
  *
  * MODEL (vector-borne diseases, modelType 'vector-host') — simplified
  * Ross–Macdonald style, per region:
  *   M_i   = mosquitoesPerHuman * N_i * vectorCapacityMult_i  (at carrying capacity)
  *   y_i   = Vi / M_i  (fraction of mosquitoes infectious)
- *   human infection flux = a * Vi/N_i * S_i * p_v2h
- *   mosquito infection flux = a * (I_i/N_i) * Vs * p_h2v
- *   Vi' = Vi + mosquitoInfection - mu_v * Vi
+ *   human infection flux = a * Vi/N_i * S_i * p_v2h * dt
+ *   mosquito infection flux = a * (I_i/N_i) * Vs * p_h2v * dt
+ *   Vi' = Vi + mosquitoInfection - mu_v * Vi * dt
  *   human SEIR uses the vector-driven infection flux (beta unused).
  *   Extrinsic incubation in mosquitoes is NOT modelled (documented).
  *
- * Vaccination campaigns move S -> R at a constant daily rate while active.
- * Events/interventions resolve to per-region-per-day modifiers before
- * each step; the whole run is precomputed so any day can be inspected.
+ * Vaccination: legacy interventions move S -> R once at startDay;
+ * vaccination EVENTS spread S -> R at a daily compounding rate;
+ * PreventionPolicy campaigns (target 'eligible-population') move a
+ * configured number of persons per day during their active hours,
+ * capped at a coverage target — all evaluated hourly.
  *
+ * POLICY OVERLAP: see combinePolicyEffects() in policies.ts — prevented
+ * fractions add linearly and are floored; documented approximation.
+ *
+ * The whole run is precomputed so any day can be inspected.
  * ALL OUTPUT IS HYPOTHETICAL MODEL OUTPUT — not a prediction.
  */
+
+const DT = 1 / HOURS_PER_DAY
 
 interface RegionState {
   S: number
@@ -88,8 +115,8 @@ function regionInScope(ids: string[], regionId: string): boolean {
   return ids.length === 0 || ids.includes(regionId)
 }
 
-/** Resolve per-region modifiers for a given day from events + interventions. */
-function resolveModifiers(
+/** Resolve per-region modifiers for a given day from events + interventions (day-granular). */
+function resolveDayModifiers(
   config: ScenarioConfig,
   regionId: string,
   day: number,
@@ -121,6 +148,18 @@ function resolveModifiers(
   }
 
   return mods
+}
+
+/** Day-level isolation rate from legacy interventions. */
+function dayIsolationRate(config: ScenarioConfig, regionId: string, day: number): number {
+  let iso = 0
+  for (const iv of config.interventions) {
+    if (isInterventionActive(iv, day) && regionInScope(iv.regionIds, regionId) &&
+        iv.effects.isolationRate !== undefined) {
+      iso += iv.effects.isolationRate
+    }
+  }
+  return iso
 }
 
 function clamp(x: number, lo: number, hi: number): number {
@@ -216,6 +255,45 @@ function validateScenario(config: ScenarioConfig): string[] {
       errors.push(`intervention "${iv.name}": isolationRate must be in [0,1]`)
   }
 
+  // --- Prevention policies ---
+  const seenPolicyIds = new Set<string>()
+  for (const p of config.policies ?? []) {
+    if (!p.id) errors.push('policy missing id')
+    else if (seenPolicyIds.has(p.id)) errors.push(`duplicate policy id: ${p.id}`)
+    else seenPolicyIds.add(p.id)
+    if (!Number.isInteger(p.startDay) || p.startDay < 0 || p.startDay > config.durationDays)
+      errors.push(`policy "${p.name}": startDay out of range`)
+    if (p.endDay !== undefined && (!Number.isInteger(p.endDay) || p.endDay <= p.startDay || p.endDay > config.durationDays + 1))
+      errors.push(`policy "${p.name}": endDay must be an integer in (startDay, durationDays+1]`)
+    if (p.compliance < 0 || p.compliance > 1)
+      errors.push(`policy "${p.name}": compliance must be in [0,1]`)
+    for (const rid of p.regionIds) {
+      if (!ids.has(rid)) errors.push(`policy "${p.name}" references unknown region ${rid}`)
+    }
+    const sh = p.schedule.startHour ?? 0
+    const eh = p.schedule.endHour ?? HOURS_PER_DAY
+    if (!Number.isInteger(sh) || sh < 0 || sh > 23) errors.push(`policy "${p.name}": startHour must be 0–23`)
+    if (!Number.isInteger(eh) || eh < 1 || eh > 24) errors.push(`policy "${p.name}": endHour must be 1–24`)
+    for (const dow of p.schedule.daysOfWeek ?? []) {
+      if (!Number.isInteger(dow) || dow < 0 || dow > 6) errors.push(`policy "${p.name}": invalid dayOfWeek ${dow}`)
+    }
+    const fx = p.effects
+    for (const [k, val] of Object.entries({
+      contactMultiplier: fx.contactMultiplier,
+      mobilityMultiplier: fx.mobilityMultiplier,
+      vectorCapacityMultiplier: fx.vectorCapacityMultiplier,
+      isolationRate: fx.isolationRate,
+      vaccinationDailyCapacity: fx.vaccinationDailyCapacity,
+      vaccinationCoverageTarget: fx.vaccinationCoverageTarget,
+    })) {
+      if (val === undefined) continue
+      const lo = k === 'isolationRate' || k === 'vaccinationCoverageTarget' ? 0 : 0.01
+      const hi = k === 'vaccinationDailyCapacity' ? 1e9 : k === 'isolationRate' || k === 'vaccinationCoverageTarget' ? 1 : 10
+      if (typeof val !== 'number' || !Number.isFinite(val) || val < lo || val > hi)
+        errors.push(`policy "${p.name}": ${k} out of range`)
+    }
+  }
+
   return errors
 }
 
@@ -229,6 +307,9 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
   const regions = config.regionIds
     .map((id) => getRegion(id))
     .filter((r): r is Region => r !== undefined)
+
+  const policies = config.policies ?? []
+  const startWeekday = config.startWeekday ?? 1
 
   // State per region.
   const state = new Map<string, RegionState>()
@@ -253,8 +334,6 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
     }
   }
 
-  // Isolation lookup per region/day is resolved via modifiers; interventions
-  // also carry isolationRate/vaccinationCoverage — handle separately below.
   const mobilityByRegion = new Map<string, MobilityLink[]>()
   const activeRegionIds = new Set(regions.map((r) => r.id))
   for (const link of config.mobility) {
@@ -263,18 +342,18 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
     mobilityByRegion.set(link.b, [...(mobilityByRegion.get(link.b) ?? []), { a: link.b, b: link.a, mixing: link.mixing }])
   }
 
+  // Vaccination policy progress: cumulative persons moved per policy|region,
+  // capped at coverageTarget * population.
+  const vacMoved = new Map<string, number>()
+
   const days: DaySnapshot[] = []
   const firstLocalDay = new Map<string, number>()
-  const attackMilestones = new Map<string, number>() // region -> milestone key -> day
+  const attackMilestones = new Map<string, number>()
 
   for (let day = 0; day <= config.durationDays; day++) {
     const dayLog: string[] = []
 
-    // --- Apply effects scheduled for the start of this day ---
-    // (one-time introductions, vaccination coverage, campaign/inflow rates)
-
-    // Interventions: one-time vaccination at startDay; isolation is a
-    // persistent modifier resolved below.
+    // --- Start-of-day one-time effects (unchanged semantics) ---
     for (const iv of config.interventions) {
       if (iv.startDay !== day) continue
       for (const r of regions) {
@@ -289,7 +368,6 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
       }
     }
 
-    // Events starting today: one-time introductions + campaign rate setup.
     const campaignRates = new Map<string, number>()
     for (const ev of config.events) {
       if (ev.startDay === day) {
@@ -314,107 +392,190 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
       }
     }
 
-    // Daily vaccination campaign moves (events active today).
-    for (const ev of config.events) {
-      if (!isEventActive(ev, day) || !ev.effects.vaccinationFraction) continue
-      for (const r of regions) {
-        if (!regionInScope(ev.regionIds, r.id)) continue
-        const rate = campaignRates.get(`${ev.id}:${r.id}`) ??
-          (1 - Math.pow(1 - (ev.effects.vaccinationFraction ?? 0), 1 / (ev.durationDays ?? 1)))
-        const st = state.get(r.id)!
-        const move = st.S * rate
-        st.S -= move
-        st.R += move
-      }
-    }
-
-    // Daily exposed inflow events.
-    for (const ev of config.events) {
-      if (!isEventActive(ev, day) || !ev.effects.dailyExposedInflow) continue
-      for (const r of regions) {
-        if (!regionInScope(ev.regionIds, r.id)) continue
-        const st = state.get(r.id)!
-        const add = Math.min(ev.effects.dailyExposedInflow, st.S)
-        st.S -= add
-        st.E += add
-        st.cum += add
-      }
-    }
-
-    // --- Resolve modifiers + isolation for today ---
-    const mods = new Map<string, Modifiers>()
-    const iso = new Map<string, number>()
-    for (const r of regions) {
-      mods.set(r.id, resolveModifiers(config, r.id, day))
-      let isoRate = 0
-      for (const iv of config.interventions) {
-        if (isInterventionActive(iv, day) && regionInScope(iv.regionIds, r.id) &&
-            iv.effects.isolationRate !== undefined) {
-          isoRate += iv.effects.isolationRate
-        }
-      }
-      iso.set(r.id, isoRate)
-    }
-
-    // --- Compute today's fluxes (pure read of current state) ---
-    const pressure = new Map<string, number>()
-    for (const r of regions) {
-      let imported = 0
-      for (const link of mobilityByRegion.get(r.id) ?? []) {
-        const otherId = link.a === r.id ? link.b : link.a
-        const other = state.get(otherId)
-        const otherRegion = regions.find((x) => x.id === otherId)!
-        if (!other) continue
-        const otherIso = clamp(iso.get(otherId) ?? 0, 0, 0.95)
-        const otherIeff = other.I * (1 - otherIso)
-        const mobMult = Math.min(
-          mods.get(r.id)!.mobilityMultiplier,
-          mods.get(otherId)!.mobilityMultiplier,
-        )
-        imported += link.mixing * mobMult * (otherIeff / otherRegion.population)
-      }
-      pressure.set(r.id, imported)
-    }
-
-    interface Flux { inf: number; prog: number; rec: number; newVi: number }
-    const flux = new Map<string, Flux>()
+    // Capture start-of-day compartments for the snapshot.
+    const preStep = new Map<string, { S: number; E: number; I: number; R: number; cum: number; Vi: number }>()
     for (const r of regions) {
       const st = state.get(r.id)!
-      const N = r.population
-      const m = mods.get(r.id)!
-      let inf = 0
-      let newVi = st.Vi
-
-      if (disease.modelType === 'seir') {
-        const betaEff = disease.beta * m.betaMultiplier * m.contactMultiplier
-        const isoRate = clamp(iso.get(r.id) ?? 0, 0, 0.95)
-        const Ieff = st.I * (1 - isoRate)
-        const P = (N > 0 ? Ieff / N : 0) + (pressure.get(r.id) ?? 0)
-        inf = betaEff * st.S * P
-      } else if (disease.modelType === 'vector-host' && disease.vector) {
-        const v = disease.vector
-        const K = v.mosquitoesPerHuman * N * m.vectorCapacityMultiplier
-        const Vi = Math.min(st.Vi, K)
-        const Vs = Math.max(0, K - Vi)
-        const a = v.bitingRate
-        const humanInfFlux = a * (Vi / N) * st.S * v.probVectorToHuman
-        const mosqInfFlux = a * (st.I / N) * Vs * v.probHumanToVector
-        // Cross-region import approximation (see header docs).
-        const importRate = a * v.mosquitoesPerHuman * v.probVectorToHuman
-        const importFlux = importRate * st.S * (pressure.get(r.id) ?? 0)
-        inf = humanInfFlux + importFlux
-        newVi = Math.max(0, Math.min(K, Vi + mosqInfFlux - v.mosquitoMortality * Vi))
-      }
-
-      flux.set(r.id, {
-        inf: clamp(inf, 0, st.S),
-        prog: disease.sigma * st.E,
-        rec: disease.gamma * st.I,
-        newVi,
-      })
+      preStep.set(r.id, { S: st.S, E: st.E, I: st.I, R: st.R, cum: st.cum, Vi: st.Vi })
     }
 
-    // --- Build snapshot for start-of-day state (before this day's step) ---
+    // Day-level modifiers + isolation (events & legacy interventions are
+    // constant across the day's hours).
+    const dayMods = new Map<string, Modifiers>()
+    const dayIso = new Map<string, number>()
+    for (const r of regions) {
+      dayMods.set(r.id, resolveDayModifiers(config, r.id, day))
+      dayIso.set(r.id, clamp(dayIsolationRate(config, r.id, day), 0, 0.95))
+    }
+
+    // Active policies today (any hour, any in-scope selected region).
+    const activePolicyIds = new Set<string>()
+    for (const p of policies) {
+      if (!p.enabled) continue
+      const scoped = p.regionIds.length === 0 || regions.some((r) => p.regionIds.includes(r.id))
+      if (!scoped) continue
+      if (isPolicyActiveOnDay(p, day, startWeekday)) activePolicyIds.add(p.id)
+    }
+
+    // --- Hourly integration ---
+    // Per-region accumulators for daily averages + infection totals.
+    const acc = new Map<string, {
+      beta: number; contact: number; mobility: number; vector: number
+      isoHours: number; activePolicyHours: number; newInfections: number
+    }>()
+    for (const r of regions) {
+      acc.set(r.id, { beta: 0, contact: 0, mobility: 0, vector: 0, isoHours: 0, activePolicyHours: 0, newInfections: 0 })
+    }
+
+    if (day < config.durationDays) {
+      for (let h = 0; h < HOURS_PER_DAY; h++) {
+        // Resolve per-region hourly modifiers (day mods × policy effects).
+        const hourMods = new Map<string, Modifiers>()
+        const hourIso = new Map<string, number>()
+        for (const r of regions) {
+          const dm = dayMods.get(r.id)!
+          const pe = combinePolicyEffects(policies, r.id, day, h, startWeekday)
+          const m: Modifiers = {
+            betaMultiplier: dm.betaMultiplier,
+            contactMultiplier: dm.contactMultiplier * pe.contactMultiplier,
+            mobilityMultiplier: dm.mobilityMultiplier * pe.mobilityMultiplier,
+            vectorCapacityMultiplier: dm.vectorCapacityMultiplier * pe.vectorCapacityMultiplier,
+            healthcareCapacityIndex: dm.healthcareCapacityIndex,
+            vaccinationCampaignActive: dm.vaccinationCampaignActive,
+            closureActive: dm.closureActive || pe.contactMultiplier < 1 || pe.mobilityMultiplier < 1,
+          }
+          hourMods.set(r.id, m)
+          // probabilistic-union isolation: day-level then policy-level
+          const dayIsoRate = dayIso.get(r.id) ?? 0
+          hourIso.set(r.id, clamp(dayIsoRate + pe.isolationRate * (1 - dayIsoRate), 0, 0.95))
+
+          const a = acc.get(r.id)!
+          a.beta += m.betaMultiplier
+          a.contact += m.contactMultiplier
+          a.mobility += m.mobilityMultiplier
+          a.vector += m.vectorCapacityMultiplier
+          a.isoHours += hourIso.get(r.id)!
+          if (pe.contactMultiplier !== 1 || pe.mobilityMultiplier !== 1 ||
+              pe.vectorCapacityMultiplier !== 1 || pe.isolationRate > 0) {
+            a.activePolicyHours++
+          }
+        }
+
+        // Imported prevalence pressure for this hour.
+        const pressure = new Map<string, number>()
+        for (const r of regions) {
+          let imported = 0
+          for (const link of mobilityByRegion.get(r.id) ?? []) {
+            const otherId = link.a === r.id ? link.b : link.a
+            const other = state.get(otherId)
+            const otherRegion = regions.find((x) => x.id === otherId)!
+            if (!other) continue
+            const otherIso = hourIso.get(otherId) ?? 0
+            const otherIeff = other.I * (1 - otherIso)
+            const mobMult = Math.min(
+              hourMods.get(r.id)!.mobilityMultiplier,
+              hourMods.get(otherId)!.mobilityMultiplier,
+            )
+            imported += link.mixing * mobMult * (otherIeff / otherRegion.population)
+          }
+          pressure.set(r.id, imported)
+        }
+
+        interface Flux { inf: number; prog: number; rec: number; newVi: number }
+        const flux = new Map<string, Flux>()
+        for (const r of regions) {
+          const st = state.get(r.id)!
+          const N = r.population
+          const m = hourMods.get(r.id)!
+          let inf = 0
+          let newVi = st.Vi
+
+          if (disease.modelType === 'seir') {
+            const betaEff = disease.beta * m.betaMultiplier * m.contactMultiplier
+            const isoRate = hourIso.get(r.id) ?? 0
+            const Ieff = st.I * (1 - isoRate)
+            const P = (N > 0 ? Ieff / N : 0) + (pressure.get(r.id) ?? 0)
+            inf = betaEff * st.S * P * DT
+          } else if (disease.modelType === 'vector-host' && disease.vector) {
+            const v = disease.vector
+            const K = v.mosquitoesPerHuman * N * m.vectorCapacityMultiplier
+            const Vi = Math.min(st.Vi, K)
+            const Vs = Math.max(0, K - Vi)
+            const a = v.bitingRate
+            const humanInfFlux = a * (Vi / N) * st.S * v.probVectorToHuman * DT
+            const mosqInfFlux = a * (st.I / N) * Vs * v.probHumanToVector * DT
+            const importRate = a * v.mosquitoesPerHuman * v.probVectorToHuman
+            const importFlux = importRate * st.S * (pressure.get(r.id) ?? 0) * DT
+            inf = humanInfFlux + importFlux
+            newVi = Math.max(0, Math.min(K, Vi + mosqInfFlux - v.mosquitoMortality * Vi * DT))
+          }
+
+          flux.set(r.id, {
+            inf: clamp(inf, 0, st.S),
+            prog: disease.sigma * st.E * DT,
+            rec: disease.gamma * st.I * DT,
+            newVi,
+          })
+        }
+
+        // Apply this hour's transition + hourly-rate events/policies.
+        for (const r of regions) {
+          const st = state.get(r.id)!
+          const f = flux.get(r.id)!
+          st.S -= f.inf
+          st.E = Math.max(0, st.E + f.inf - f.prog)
+          st.I = Math.max(0, st.I + f.prog - f.rec)
+          st.R = Math.min(r.population, st.R + f.rec)
+          st.cum += f.inf
+          st.Vi = f.newVi
+          acc.get(r.id)!.newInfections += f.inf
+
+          // Vaccination campaign events: hourly share of the daily rate.
+          for (const ev of config.events) {
+            if (!isEventActive(ev, day) || !ev.effects.vaccinationFraction) continue
+            if (!regionInScope(ev.regionIds, r.id)) continue
+            const rate = campaignRates.get(`${ev.id}:${r.id}`) ??
+              (1 - Math.pow(1 - (ev.effects.vaccinationFraction ?? 0), 1 / (ev.durationDays ?? 1)))
+            const hourlyRate = 1 - Math.pow(1 - rate, DT)
+            const move = st.S * hourlyRate
+            st.S -= move
+            st.R += move
+          }
+
+          // Daily exposed inflow events: spread evenly across hours.
+          for (const ev of config.events) {
+            if (!isEventActive(ev, day) || !ev.effects.dailyExposedInflow) continue
+            if (!regionInScope(ev.regionIds, r.id)) continue
+            const add = Math.min(ev.effects.dailyExposedInflow * DT, st.S)
+            st.S -= add
+            st.E += add
+            st.cum += add
+          }
+
+          // Prevention policies: vaccination campaigns with hourly capacity.
+          for (const p of policies) {
+            if (!p.enabled || p.target !== 'eligible-population') continue
+            if (!regionInScope(p.regionIds, r.id)) continue
+            if (!isPolicyActiveAt(p, day, h, startWeekday)) continue
+            const capFrac = p.effects.vaccinationCoverageTarget
+            const dailyCap = p.effects.vaccinationDailyCapacity
+            if (capFrac === undefined || dailyCap === undefined || dailyCap <= 0) continue
+            const key = `${p.id}:${r.id}`
+            const cap = capFrac * r.population
+            const moved = vacMoved.get(key) ?? 0
+            const remaining = Math.max(0, cap - moved)
+            if (remaining <= 0) continue
+            const perHour = Math.min(dailyCap * DT, remaining, st.S)
+            if (perHour <= 0) continue
+            st.S -= perHour
+            st.R += perHour
+            vacMoved.set(key, moved + perHour)
+          }
+        }
+      }
+    }
+
+    // --- Build snapshot for start-of-day state ---
     const snapRegions: Record<string, RegionDayState> = {}
     const totals = { susceptible: 0, exposed: 0, infectious: 0, recovered: 0, cumulativeInfections: 0, newInfections: 0 }
     const activeEventIds: string[] = []
@@ -424,31 +585,54 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
     }
 
     for (const r of regions) {
-      const st = state.get(r.id)!
-      const m = mods.get(r.id)!
+      const pre = preStep.get(r.id)!
+      const a = acc.get(r.id)!
       const N = r.population
-      const cumRate = N > 0 ? st.cum / N : 0
-      const f = flux.get(r.id)!
-      snapRegions[r.id] = {
-        susceptible: Math.round(st.S),
-        exposed: Math.round(st.E),
-        infectious: Math.round(st.I),
-        recovered: Math.round(st.R),
-        cumulativeInfections: Math.round(st.cum),
-        newInfections: Math.round(f.inf),
-        infectiousVectors: disease.modelType === 'vector-host' ? Math.round(st.Vi) : 0,
-        attackRate: cumRate,
-        modifiers: { ...m },
-      }
-      totals.susceptible += Math.round(st.S)
-      totals.exposed += Math.round(st.E)
-      totals.infectious += Math.round(st.I)
-      totals.recovered += Math.round(st.R)
-      totals.cumulativeInfections += Math.round(st.cum)
-      totals.newInfections += Math.round(f.inf)
+      const cumRate = N > 0 ? pre.cum / N : 0
+      const n = HOURS_PER_DAY
+      const dm = dayMods.get(r.id)!
 
-      // Milestone logs.
-      if (st.I > 0 && !firstLocalDay.has(r.id)) {
+      // vaccinationCampaignActive: day-level flag OR any vac policy active today in scope
+      let vacActive = dm.vaccinationCampaignActive
+      if (!vacActive) {
+        for (const p of policies) {
+          if (p.enabled && p.target === 'eligible-population' &&
+              regionInScope(p.regionIds, r.id) && isPolicyActiveOnDay(p, day, startWeekday)) {
+            vacActive = true
+            break
+          }
+        }
+      }
+
+      snapRegions[r.id] = {
+        susceptible: Math.round(pre.S),
+        exposed: Math.round(pre.E),
+        infectious: Math.round(pre.I),
+        recovered: Math.round(pre.R),
+        cumulativeInfections: Math.round(pre.cum),
+        newInfections: Math.round(a.newInfections),
+        infectiousVectors: disease.modelType === 'vector-host' ? Math.round(pre.Vi) : 0,
+        attackRate: cumRate,
+        modifiers: {
+          betaMultiplier: a.beta / n || 1,
+          contactMultiplier: a.contact / n || 1,
+          mobilityMultiplier: a.mobility / n || 1,
+          vectorCapacityMultiplier: a.vector / n || 1,
+          healthcareCapacityIndex: dm.healthcareCapacityIndex,
+          vaccinationCampaignActive: vacActive,
+          closureActive: dm.closureActive || (a.contact / n) < 0.99 || (a.mobility / n) < 0.99,
+          policyActiveFraction: a.activePolicyHours / n,
+        },
+      }
+      totals.susceptible += Math.round(pre.S)
+      totals.exposed += Math.round(pre.E)
+      totals.infectious += Math.round(pre.I)
+      totals.recovered += Math.round(pre.R)
+      totals.cumulativeInfections += Math.round(pre.cum)
+      totals.newInfections += Math.round(a.newInfections)
+
+      // Milestone logs (evaluated on start-of-day state).
+      if (pre.I > 0 && !firstLocalDay.has(r.id)) {
         firstLocalDay.set(r.id, day)
         if (day > 0) dayLog.push(`Day ${day}: first local transmission detected in ${r.name}.`)
       }
@@ -461,20 +645,14 @@ export function runScenario(config: ScenarioConfig): SimulationRun {
       }
     }
 
-    days.push({ day, regions: snapRegions, totals, activeEventIds, log: dayLog })
-
-    // --- Apply this day's transition (skipped after final day) ---
-    if (day === config.durationDays) break
-    for (const r of regions) {
-      const st = state.get(r.id)!
-      const f = flux.get(r.id)!
-      st.S -= f.inf
-      st.E = Math.max(0, st.E + f.inf - f.prog)
-      st.I = Math.max(0, st.I + f.prog - f.rec)
-      st.R = Math.min(r.population, st.R + f.rec)
-      st.cum += f.inf
-      st.Vi = f.newVi
-    }
+    days.push({
+      day,
+      regions: snapRegions,
+      totals,
+      activeEventIds,
+      activePolicyIds: [...activePolicyIds],
+      log: dayLog,
+    })
   }
 
   // Peak day info appended to last snapshot's log for convenience.
