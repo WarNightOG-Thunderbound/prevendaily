@@ -28,3 +28,8 @@ dist-ssr
 .env.*
 !.env.example
 .firebaserc
+
+# Cloudflare Worker local secrets
+.dev.vars
+worker/.dev.vars
+worker/node_modules

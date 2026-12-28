@@ -6,6 +6,12 @@ import { defineConfig } from 'vite'
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react(), tailwindcss()],
+  server: {
+    proxy: {
+      // Local dev: forward AI calls to `wrangler dev` (Cloudflare Worker).
+      '/api': { target: 'http://localhost:8787', changeOrigin: true },
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: true,

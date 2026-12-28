@@ -1,0 +1,8 @@
+name = "prevendaily-ai-proxy"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+
+# Secrets (set via `wrangler secret put`, never commit values):
+#   AI_API_KEY  — your AI provider key
+#   AI_MODEL    — e.g. gpt-4o-mini (optional, has default)
+#   AI_BASE_URL — OpenAI-compatible endpoint (optional)
