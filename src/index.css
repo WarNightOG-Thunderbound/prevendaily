@@ -1,0 +1,53 @@
+@import 'tailwindcss';
+@import 'leaflet/dist/leaflet.css';
+
+@theme {
+  --font-sans: 'Inter', system-ui, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Consolas, monospace;
+
+  /* Prevendaily palette — dark navy intelligence theme */
+  --color-ink-950: #0a1120;
+  --color-ink-900: #0f1a2e;
+  --color-ink-850: #14213a;
+  --color-ink-800: #1a2a47;
+  --color-ink-700: #24375c;
+  --color-ink-600: #33477a;
+  --color-ink-500: #4a619c;
+  --color-ink-400: #7d92c2;
+  --color-ink-300: #aab9dd;
+  --color-ink-200: #d3dcf0;
+  --color-ink-100: #e8edf8;
+
+  --color-accent-500: #22d3ee;
+  --color-accent-400: #38e0f8;
+  --color-accent-600: #06b6d4;
+
+  --color-mint-500: #34d399;
+  --color-mint-400: #4ade9d;
+
+  --color-amber-400: #fbbf24;
+  --color-rose-500: #f43f5e;
+  --color-rose-400: #fb7185;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  @apply bg-ink-950 text-ink-100 font-sans antialiased;
+}
+
+/* Leaflet dark-ish tweaks */
+.leaflet-container {
+  @apply bg-ink-900 rounded-lg;
+  font-family: inherit;
+}
+.leaflet-popup-content-wrapper,
+.leaflet-popup-tip {
+  background: var(--color-ink-800);
+  color: var(--color-ink-100);
+}
+.leaflet-popup-close-button {
+  color: var(--color-ink-300);
+}
