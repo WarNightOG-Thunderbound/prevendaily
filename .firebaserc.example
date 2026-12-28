@@ -1,0 +1,3 @@
+# Paste your Firebase project ID here after creating the project, e.g.:
+# { "projects": { "default": "prevendaily-xxxx" } }
+# This file is intentionally left unconfigured — see DEVELOPMENT.md.
